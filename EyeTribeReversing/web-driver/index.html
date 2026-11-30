@@ -2,55 +2,116 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>EyeTribe WebUSB Gaze Driver</title>
+  <title>EyeTribe WebUSB Gaze Driver (Smoke Test)</title>
   <style>
     body { font-family: system-ui, sans-serif; padding: 2rem; background: #111; color: #eee; }
     button { padding: 12px 20px; font-size: 16px; cursor: pointer; margin-right: 10px; }
     #gaze-cursor {
       position: fixed; width: 24px; height: 24px; border-radius: 50%;
       background: rgba(0, 180, 255, 0.4); border: 2px solid #00b4ff;
-      pointer-events: none; transform: translate(-50%, -50%); display: none;
+      pointer-events: none; transform: translate(-50%, -50%); display: none; z-index: 9999;
     }
+    .test-btn { margin-top: 20px; background: #1e293b; color: #fff; border: 1px solid #475569; border-radius: 6px; }
   </style>
 </head>
 <body>
   <h1>The Eye Tribe — Browser WebUSB Driver</h1>
-  <button id="btn-connect">1. Turn On IR LEDs (WebUSB)</button>
-  <button id="btn-start">2. Start Gaze Tracking</button>
+  <button id="btn-connect" type="button">1. Turn On IR LEDs & Start Tracking</button>
+  <button id="btn-calibrate" type="button" disabled>2. 9-Point Calibration</button>
   <p id="status">Status: Waiting for device...</p>
+  <p id="debug" style="color:#94a3b8;font-size:14px;"></p>
+
+  <button class="test-btn" type="button" onclick="alert('Target A clicked!')">Dwell Test A</button>
+  <button class="test-btn" type="button" onclick="alert('Target B clicked!')">Dwell Test B</button>
+
+  <video id="et-video" style="display:none;" playsinline muted></video>
   <div id="gaze-cursor"></div>
 
   <script type="module">
-    import { EyeTribeWeb } from "./eyetribe-web.js";
+    import { EyeTribeTracker, runNinePointCalibration } from "./eyetribe-web.js";
 
     const cursor = document.getElementById("gaze-cursor");
     const status = document.getElementById("status");
-    let clicked = false;
+    const debug = document.getElementById("debug");
+    const connectBtn = document.getElementById("btn-connect");
+    const calBtn = document.getElementById("btn-calibrate");
+    const videoEl = document.getElementById("et-video");
 
-    const tracker = new EyeTribeWeb({
-      onGaze: ({ x, y, fixation, duration_ms }) => {
-        cursor.style.display = "block";
-        cursor.style.left = `${x}px`;
-        cursor.style.top = `${y}px`;
-        status.textContent = `X: ${x} | Y: ${y} | Fixation: ${fixation} (${duration_ms}ms)`;
+    const tracker = new EyeTribeTracker();
 
-        if (fixation && duration_ms > 800 && !clicked) {
-          cursor.style.background = "rgba(255, 80, 0, 0.7)";
-          document.elementFromPoint(x, y)?.click();
-          clicked = true;
-        } else if (!fixation) {
-          cursor.style.background = "rgba(0, 180, 255, 0.4)";
-          clicked = false;
+    // Lightweight fixation detector (>150ms within 35px radius) + 800ms dwell click
+    const FIXATION_RADIUS_PX = 35;
+    const MIN_FIXATION_MS = 150;
+    const DWELL_CLICK_MS = 800;
+
+    let anchorX = null;
+    let anchorY = null;
+    let anchorStartAt = 0;
+    let clickedThisFixation = false;
+
+    tracker.setDebugListener((info) => {
+      const p = info.pupil ? `${info.pupil.pixels}px` : "none";
+      const g = info.glint ? `${info.glint.pixels}px` : "none";
+      debug.textContent = `Valid: ${info.valid} | Pupil: ${p} | Glint: ${g} | Calibrated: ${info.calibrated}`;
+    });
+
+    tracker.setGazeListener((frame, now) => {
+      if (!frame || !frame.valid || !Number.isFinite(frame.x) || !Number.isFinite(frame.y)) {
+        anchorX = null;
+        anchorY = null;
+        clickedThisFixation = false;
+        return;
+      }
+
+      const { x, y } = frame;
+      cursor.style.display = "block";
+      cursor.style.left = `${x}px`;
+      cursor.style.top = `${y}px`;
+
+      if (anchorX === null || Math.hypot(x - anchorX, y - anchorY) > FIXATION_RADIUS_PX) {
+        anchorX = x;
+        anchorY = y;
+        anchorStartAt = now;
+        clickedThisFixation = false;
+      }
+
+      const elapsed = now - anchorStartAt;
+      const isFixation = elapsed >= MIN_FIXATION_MS;
+      status.textContent = `X: ${Math.round(x)} | Y: ${Math.round(y)} | Fixation: ${isFixation} (${Math.round(elapsed)}ms)`;
+
+      if (isFixation && elapsed >= DWELL_CLICK_MS && !clickedThisFixation) {
+        cursor.style.background = "rgba(255, 80, 0, 0.7)";
+        const el = document.elementFromPoint(x, y);
+        if (el && !el.closest("#btn-connect, #btn-calibrate")) {
+          el.click();
+          clickedThisFixation = true;
         }
+      } else if (!isFixation) {
+        cursor.style.background = "rgba(0, 180, 255, 0.4)";
       }
     });
 
-    document.getElementById("btn-connect").onclick = async () => {
-      await tracker.connectHardware();
-      status.textContent = "IR LEDs Active! Now click Start Gaze Tracking.";
-    };
+    connectBtn.addEventListener("click", async () => {
+      try {
+        connectBtn.disabled = true;
+        status.textContent = "Status: Waking IR LEDs via WebUSB...";
+        await tracker.wakeUpHardware();
+        status.textContent = "Status: Starting camera feed...";
+        await tracker.start(videoEl);
+        calBtn.disabled = false;
+        status.textContent = "Status: Tracking active! Calibrate or test dwell-clicking.";
+      } catch (err) {
+        console.error(err);
+        connectBtn.disabled = false;
+        status.textContent = `Error: ${err.message}`;
+      }
+    });
 
-    document.getElementById("btn-start").onclick = () => tracker.start();
+    calBtn.addEventListener("click", () => {
+      runNinePointCalibration(tracker, () => {
+        status.textContent = "Status: 9-point calibration complete!";
+      });
+    });
   </script>
 </body>
 </html>
