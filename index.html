@@ -421,6 +421,17 @@
         let lastPatternStepAt = 0;
         let patternHoldUntil = 0;
 
+        // Quadrant-first pattern scan state
+        let quadPatternStage = 'quadrant';
+        let quadPatternQuadrant = null;
+        let quadPatternIndex = 0;
+        let lastQuadStepAt = 0;
+        let quadEnterStartedAt = 0;
+        let quadEnterSamples = 0;
+        let lastQuadBtnStepAt = 0;
+        let quadBtnHoldUntil = 0;
+        let quadOutsideSince = 0;
+
         // Blink, long-blink & eye-loss tracking state
         let eyesClosedSince = 0;
         let faceMissingSince = 0;
@@ -428,6 +439,10 @@
         let dwellPausedAt = 0;
         let lastSelectedTarget = null;
         let lastSelectedAt = 0;
+
+        function isPatternLikeMode(mode = interactionMode) {
+            return mode === 'grouped' || mode === 'pattern' || mode === 'pattern-quadrant';
+        }
 
         function loadSettings() {
             try {
@@ -445,7 +460,8 @@
                     savedMode === 'grouped' ||
                     savedMode === 'direct' ||
                     savedMode === 'joystick' ||
-                    savedMode === 'pattern'
+                    savedMode === 'pattern' ||
+                    savedMode === 'pattern-quadrant'
                 ) {
                     interactionMode = savedMode;
                 }
@@ -612,6 +628,9 @@
             }
             if (interactionMode === 'pattern') {
                 lastPatternStepAt = now;
+            } else if (interactionMode === 'pattern-quadrant') {
+                lastQuadStepAt = now;
+                lastQuadBtnStepAt = now;
             }
         }
 
@@ -626,6 +645,8 @@
             if (directSettledAt > 0) directSettledAt += pausedDuration;
             if (directNudgeLockedUntil > 0) directNudgeLockedUntil += pausedDuration;
             if (patternHoldUntil > 0) patternHoldUntil += pausedDuration;
+            if (quadEnterStartedAt > 0) quadEnterStartedAt += pausedDuration;
+            if (quadBtnHoldUntil > 0) quadBtnHoldUntil += pausedDuration;
             dwellPausedAt = 0;
         }
 
@@ -825,7 +846,6 @@
             if (cachedMainGridCells) return cachedMainGridCells;
             if (!activeCells.length) return [];
 
-            // Separate out top typing bars / narrow header action strips from main grid matrix cells
             const heights = activeCells.map(cell => cell.height).sort((a, b) => a - b);
             const medianHeight = heights[Math.floor(heights.length / 2)] || 0;
             const minMainHeight = Math.max(48, medianHeight * 0.65);
@@ -1135,7 +1155,7 @@
         function setGroupedStatus(text) {
             const status = document.getElementById('gaze-group-status');
             if (!status) return;
-            const display = (interactionMode === 'grouped' || interactionMode === 'pattern') ? 'block' : 'none';
+            const display = isPatternLikeMode() ? 'block' : 'none';
             if (status.textContent !== text) status.textContent = text;
             if (status.style.display !== display) status.style.display = display;
         }
@@ -2273,12 +2293,13 @@
                 <option value="direct">Direct gaze</option>
                 <option value="joystick">Directional gaze</option>
                 <option value="grouped">Coarse-to-fine (2×2 groups)</option>
-                <option value="pattern">Pattern scan (gaze pause & select)</option>
+                <option value="pattern">Pattern scan (row-by-row)</option>
+                <option value="pattern-quadrant">Pattern scan (quadrant → buttons)</option>
             `;
             modeSelect.value = interactionMode;
 
             const modeHelp = document.createElement('p');
-            modeHelp.textContent = 'Hold on a quadrant or use a head nudge to pick a quadrant on the main grid, or use Pattern scan to step row-by-row while your eyes pause, slow down, and select.';
+            modeHelp.textContent = 'Hold on a quadrant or nudge your head in 2×2 groups, or use Pattern scan modes where your eyes pause, slow down, and select.';
 
             modeSelect.addEventListener('change', () => {
                 if (gazeState) {
@@ -2292,6 +2313,15 @@
                 localStorage.setItem(MODE_KEY, interactionMode);
                 lastPatternStepAt = 0;
                 patternHoldUntil = 0;
+                quadPatternStage = 'quadrant';
+                quadPatternQuadrant = null;
+                quadPatternIndex = 0;
+                lastQuadStepAt = 0;
+                quadEnterStartedAt = 0;
+                quadEnterSamples = 0;
+                lastQuadBtnStepAt = 0;
+                quadBtnHoldUntil = 0;
+                quadOutsideSince = 0;
                 if (interactionMode !== 'joystick') {
                     updateJoystickHud(0, 0, 0.05, null, true, 0, false);
                 } else {
@@ -2300,7 +2330,9 @@
                 if (interactionMode === 'grouped') {
                     setGroupedStatus('Hold gaze on a quadrant or nudge your head to select a quadrant.');
                 } else if (interactionMode === 'pattern') {
-                    setGroupedStatus('Pattern scan active: look at the active button to pause and select.');
+                    setGroupedStatus('Row-by-row pattern scan active: look at the active button to pause and select.');
+                } else if (interactionMode === 'pattern-quadrant') {
+                    setGroupedStatus('Quadrant pattern scan active: look inside the active quadrant to scan its buttons.');
                 } else {
                     setGroupedStatus('');
                 }
@@ -3071,16 +3103,14 @@
             processDirectGaze(state, now, { cellPool: groupCells, disableNudge: true });
         }
 
-        function getOrderedPatternCells() {
-            const cells = getMainGridCells().slice();
+        function sortCellsRowByRow(cells) {
             if (!cells.length) return [];
 
-            // Sort into horizontal rows by vertical center, then left-to-right within each row
-            cells.sort((a, b) => a.centerY - b.centerY);
+            const sorted = cells.slice().sort((a, b) => a.centerY - b.centerY);
             const rows = [];
             const rowTolerance = 28;
 
-            for (const cell of cells) {
+            for (const cell of sorted) {
                 const lastRow = rows[rows.length - 1];
                 if (!lastRow || Math.abs(cell.centerY - lastRow.avgY) > rowTolerance) {
                     rows.push({ avgY: cell.centerY, items: [cell] });
@@ -3096,6 +3126,10 @@
                 ordered.push(...row.items);
             }
             return ordered;
+        }
+
+        function getOrderedPatternCells() {
+            return sortCellsRowByRow(getMainGridCells());
         }
 
         function processPatternGaze(state, now) {
@@ -3118,7 +3152,6 @@
                 }
             }
 
-            // Head nudge steps directly to a neighbor and holds briefly so user can gaze-select
             const nudgeDir = getDirectHeadNudge(now);
             if (nudgeDir && currentCell) {
                 const neighbor = findNeighbor(currentCell.element, nudgeDir, orderedCells);
@@ -3152,7 +3185,6 @@
                 gazeY >= bounds.top &&
                 gazeY <= bounds.bottom;
 
-            // Gaze outside main grid pauses stepping without losing current index
             if (!gazeInsideGrid) {
                 state.dwellStartedAt = 0;
                 state.samples = 0;
@@ -3165,7 +3197,6 @@
             const activeRadius = Math.max(currentCell.width, currentCell.height) * 0.65;
             const approachRadius = activeRadius * 1.9;
 
-            // Gaze on active button: lock in place and accumulate dwell to select
             if (distToActive <= activeRadius) {
                 if (!state.dwellStartedAt) {
                     state.dwellStartedAt = now;
@@ -3191,7 +3222,6 @@
                 return;
             }
 
-            // Gaze elsewhere: advance row-by-row, slowing down when gaze is close to active cell
             state.dwellStartedAt = 0;
             state.samples = 0;
 
@@ -3219,6 +3249,271 @@
 
             const speedNote = distToActive <= approachRadius ? 'slowing near gaze' : 'scanning';
             setGroupedStatus(`Pattern ${speedNote}: button ${patternIndex + 1}/${orderedCells.length}. Look at active button to pause & select.`);
+        }
+
+        function getAvailableQuadrants(cells, bounds) {
+            const order = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+            return order.filter(q => cells.some(c => getCellGroupForCell(c, bounds) === q));
+        }
+
+        function getOrderedQuadrantCells(quadrantKey, cells, bounds) {
+            const filtered = cells.filter(c => getCellGroupForCell(c, bounds) === quadrantKey);
+            return sortCellsRowByRow(filtered);
+        }
+
+        function enterQuadrantPattern(quadrantKey, state, now) {
+            clearGroupedState(state);
+            quadPatternStage = 'button';
+            quadPatternQuadrant = quadrantKey;
+            quadPatternIndex = 0;
+            lastQuadBtnStepAt = now;
+            quadBtnHoldUntil = now + 800;
+            quadEnterStartedAt = 0;
+            quadEnterSamples = 0;
+            quadOutsideSince = 0;
+            state.groupKey = quadrantKey;
+            setGroupHighlight(quadrantKey, 'gaze-group-active', true);
+        }
+
+        function returnToQuadrantScan(state, now) {
+            clearGroupedState(state);
+            quadPatternStage = 'quadrant';
+            quadPatternQuadrant = null;
+            quadPatternIndex = 0;
+            lastQuadStepAt = now;
+            quadEnterStartedAt = 0;
+            quadEnterSamples = 0;
+            quadOutsideSince = 0;
+        }
+
+        function processQuadrantPatternGaze(state, now) {
+            const mainCells = getMainGridCells();
+            const bounds = getMainGridBounds();
+
+            if (!mainCells.length || !bounds) {
+                setGroupedStatus('Quadrant pattern: no main grid buttons available.');
+                return;
+            }
+
+            if (mainCells.length <= 4) {
+                processPatternGaze(state, now);
+                return;
+            }
+
+            const quadrants = getAvailableQuadrants(mainCells, bounds);
+            if (!quadrants.length) {
+                setGroupedStatus('Quadrant pattern: no quadrants found.');
+                return;
+            }
+
+            const hasValidGaze = typeof gazeX === 'number' && typeof gazeY === 'number';
+            const gazeInsideGrid = hasValidGaze &&
+                gazeX >= bounds.left &&
+                gazeX <= bounds.right &&
+                gazeY >= bounds.top &&
+                gazeY <= bounds.bottom;
+
+            const nudgeDir = getDirectHeadNudge(now);
+
+            // Stage 1: Step quadrant-by-quadrant; gaze inside active quadrant enters it
+            if (quadPatternStage === 'quadrant' || !quadPatternQuadrant || !quadrants.includes(quadPatternQuadrant)) {
+                quadPatternStage = 'quadrant';
+                const currentQuad = quadrants.includes(quadPatternQuadrant)
+                    ? quadPatternQuadrant
+                    : quadrants[0];
+
+                if (nudgeDir) {
+                    const neighborQuad = QUADRANT_NEIGHBORS[currentQuad] && QUADRANT_NEIGHBORS[currentQuad][nudgeDir];
+                    const targetQuad = neighborQuad && quadrants.includes(neighborQuad) ? neighborQuad : currentQuad;
+                    enterQuadrantPattern(targetQuad, state, now);
+                    setGroupedStatus(`Entered ${targetQuad.replace('-', ' ')} via head nudge — scanning buttons.`);
+                    return;
+                }
+
+                if (state.groupKey !== currentQuad) {
+                    clearGroupedState(state);
+                    state.groupKey = currentQuad;
+                    setGroupHighlight(currentQuad, 'gaze-group-active', true);
+                }
+                quadPatternQuadrant = currentQuad;
+
+                if (!gazeInsideGrid) {
+                    quadEnterStartedAt = 0;
+                    quadEnterSamples = 0;
+                    lastQuadStepAt = now;
+                    setGroupedStatus(`Quadrant scan paused (outside grid) on ${currentQuad.replace('-', ' ')}.`);
+                    return;
+                }
+
+                const gazeQuad = getGroupAtPoint(gazeX, gazeY, bounds, currentQuad);
+                if (gazeQuad === currentQuad) {
+                    if (!quadEnterStartedAt) {
+                        quadEnterStartedAt = now;
+                        quadEnterSamples = 1;
+                    } else {
+                        quadEnterSamples++;
+                    }
+
+                    const enterDwellMs = Math.max(550, Math.round(TUNING.dwellMs * 0.8));
+                    const elapsed = now - quadEnterStartedAt;
+                    const pct = Math.min(100, Math.round((elapsed / enterDwellMs) * 100));
+                    setGroupedStatus(`Locking onto ${currentQuad.replace('-', ' ')} (${pct}%) to scan its buttons…`);
+
+                    if (elapsed >= enterDwellMs && quadEnterSamples >= Math.max(3, TUNING.minStableSamples)) {
+                        enterQuadrantPattern(currentQuad, state, now);
+                        setGroupedStatus(`Scanning buttons in ${currentQuad.replace('-', ' ')}. Look at a button to pause & select.`);
+                    }
+                    return;
+                }
+
+                quadEnterStartedAt = 0;
+                quadEnterSamples = 0;
+
+                const quadStepMs = Math.max(950, Math.min(2600, TUNING.dwellMs * 1.45));
+                if (!lastQuadStepAt) {
+                    lastQuadStepAt = now;
+                }
+
+                if (now - lastQuadStepAt >= quadStepMs) {
+                    const nextIdx = (quadrants.indexOf(currentQuad) + 1) % quadrants.length;
+                    const nextQuad = quadrants[nextIdx];
+                    clearGroupedState(state);
+                    quadPatternQuadrant = nextQuad;
+                    state.groupKey = nextQuad;
+                    setGroupHighlight(nextQuad, 'gaze-group-active', true);
+                    lastQuadStepAt = now;
+                }
+
+                setGroupedStatus(`Quadrant scan: ${quadPatternQuadrant.replace('-', ' ')}. Look inside to enter, or nudge head.`);
+                return;
+            }
+
+            // Stage 2: Step button-by-button inside chosen quadrant
+            const groupCells = getOrderedQuadrantCells(quadPatternQuadrant, mainCells, bounds);
+            if (!groupCells.length) {
+                returnToQuadrantScan(state, now);
+                return;
+            }
+
+            if (quadPatternIndex >= groupCells.length) {
+                quadPatternIndex = 0;
+            }
+
+            let activeCell = groupCells[quadPatternIndex];
+            if (state.activeTarget && state.activeTarget.isConnected) {
+                const idx = groupCells.findIndex(c => c.element === state.activeTarget);
+                if (idx !== -1) {
+                    quadPatternIndex = idx;
+                    activeCell = groupCells[quadPatternIndex];
+                }
+            }
+
+            if (nudgeDir && activeCell) {
+                const neighborBtn = findNeighbor(activeCell.element, nudgeDir, groupCells);
+                if (neighborBtn) {
+                    const nextIdx = groupCells.findIndex(c => c.element === neighborBtn);
+                    if (nextIdx !== -1) {
+                        clearHighlight(state.activeTarget);
+                        quadPatternIndex = nextIdx;
+                        activeCell = groupCells[quadPatternIndex];
+                        state.activeTarget = activeCell.element;
+                        state.selectedTarget = null;
+                        state.dwellStartedAt = now;
+                        state.samples = 1;
+                        quadBtnHoldUntil = now + 1600;
+                        highlight(state.activeTarget);
+                        setGroupedStatus(`${quadPatternQuadrant.replace('-', ' ')}: nudged to button ${quadPatternIndex + 1}/${groupCells.length} (paused).`);
+                        return;
+                    }
+                }
+            }
+
+            state.activeTarget = activeCell.element;
+            highlight(state.activeTarget);
+
+            if (!gazeInsideGrid) {
+                if (!quadOutsideSince) quadOutsideSince = now;
+                state.dwellStartedAt = 0;
+                state.samples = 0;
+                lastQuadBtnStepAt = now;
+
+                if (now - quadOutsideSince >= 1500) {
+                    returnToQuadrantScan(state, now);
+                    setGroupedStatus('Returned to quadrant-by-quadrant scan.');
+                    return;
+                }
+
+                setGroupedStatus(`Paused outside grid in ${quadPatternQuadrant.replace('-', ' ')} — button ${quadPatternIndex + 1}/${groupCells.length}.`);
+                return;
+            }
+
+            quadOutsideSince = 0;
+            const gazeQuad = getGroupAtPoint(gazeX, gazeY, bounds, quadPatternQuadrant);
+
+            if (gazeQuad && gazeQuad !== quadPatternQuadrant) {
+                state.dwellStartedAt = 0;
+                state.samples = 0;
+                lastQuadBtnStepAt = now;
+                setGroupedStatus(`Paused in ${quadPatternQuadrant.replace('-', ' ')} (gaze in ${gazeQuad.replace('-', ' ')}). Look back at active button to select.`);
+                return;
+            }
+
+            const distToActive = Math.hypot(gazeX - activeCell.centerX, gazeY - activeCell.centerY);
+            const activeRadius = Math.max(activeCell.width, activeCell.height) * 0.65;
+            const approachRadius = activeRadius * 1.9;
+
+            if (distToActive <= activeRadius) {
+                if (!state.dwellStartedAt) {
+                    state.dwellStartedAt = now;
+                    state.samples = 1;
+                } else {
+                    state.samples++;
+                }
+
+                const elapsed = now - state.dwellStartedAt;
+                const pct = Math.min(100, Math.round((elapsed / Math.max(200, TUNING.dwellMs)) * 100));
+                setGroupedStatus(`${quadPatternQuadrant.replace('-', ' ')} button ${quadPatternIndex + 1}/${groupCells.length} locked — selecting (${pct}%).`);
+
+                if (
+                    state.selectedTarget !== state.activeTarget &&
+                    elapsed >= TUNING.dwellMs &&
+                    state.samples >= Math.max(4, TUNING.minStableSamples)
+                ) {
+                    if (activateGazeTarget(state.activeTarget, state, now)) {
+                        state.dwellStartedAt = now;
+                        quadBtnHoldUntil = now + 900;
+                    }
+                }
+                return;
+            }
+
+            state.dwellStartedAt = 0;
+            state.samples = 0;
+
+            if (now < quadBtnHoldUntil) {
+                setGroupedStatus(`${quadPatternQuadrant.replace('-', ' ')} held on button ${quadPatternIndex + 1}/${groupCells.length}. Look at it to select.`);
+                return;
+            }
+
+            const baseBtnStepMs = Math.max(650, Math.min(2000, TUNING.dwellMs * 1.05));
+            const effectiveBtnStepMs = distToActive <= approachRadius ? baseBtnStepMs * 1.8 : baseBtnStepMs;
+
+            if (!lastQuadBtnStepAt) {
+                lastQuadBtnStepAt = now;
+            }
+
+            if (now - lastQuadBtnStepAt >= effectiveBtnStepMs) {
+                clearHighlight(state.activeTarget);
+                quadPatternIndex = (quadPatternIndex + 1) % groupCells.length;
+                const nextCell = groupCells[quadPatternIndex];
+                state.activeTarget = nextCell.element;
+                state.selectedTarget = null;
+                lastQuadBtnStepAt = now;
+                highlight(state.activeTarget);
+            }
+
+            const speedLabel = distToActive <= approachRadius ? 'slowing near gaze' : 'scanning';
+            setGroupedStatus(`${quadPatternQuadrant.replace('-', ' ')} (${speedLabel}) button ${quadPatternIndex + 1}/${groupCells.length}. Look at button to pause & select.`);
         }
 
         function startGazeSystem() {
@@ -3287,7 +3582,7 @@
                         smoothedRawGazeY += (rawY - smoothedRawGazeY) * rawAlpha;
                     }
 
-                    const cursorAlpha = (interactionMode === 'direct' || interactionMode === 'grouped' || interactionMode === 'pattern')
+                    const cursorAlpha = (interactionMode === 'direct' || isPatternLikeMode())
                         ? Math.max(0.10, Math.min(0.85, TUNING.directCursorSmoothing))
                         : rawAlpha;
 
@@ -3351,6 +3646,9 @@
                     } else if (interactionMode === 'pattern') {
                         updateJoystickHud(0, 0, 0.05, null, true, 0, false);
                         processPatternGaze(gazeState, now);
+                    } else if (interactionMode === 'pattern-quadrant') {
+                        updateJoystickHud(0, 0, 0.05, null, true, 0, false);
+                        processQuadrantPatternGaze(gazeState, now);
                     } else {
                         updateJoystickHud(0, 0, 0.05, null, true, 0, false);
                         setGroupedStatus('');
