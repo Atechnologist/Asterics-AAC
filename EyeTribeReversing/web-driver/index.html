@@ -1,0 +1,13 @@
+<script type="module">
+  import { EyeTribeTracker, runNinePointCalibration } from './eyetribe-web.js';
+  import { createGazeInteractionController } from './gaze-interaction.js';
+
+  const tracker = new EyeTribeTracker();
+  const controller = createGazeInteractionController(tracker);
+
+  document.getElementById('wake-btn').addEventListener('click', async () => {
+    await tracker.wakeUpHardware();
+    await tracker.start(document.getElementById('preview-video'));
+    controller.start((done) => runNinePointCalibration(tracker, done));
+  });
+</script>
