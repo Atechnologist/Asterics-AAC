@@ -1,13 +1,56 @@
-<script type="module">
-  import { EyeTribeTracker, runNinePointCalibration } from './eyetribe-web.js';
-  import { createGazeInteractionController } from './gaze-interaction.js';
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EyeTribe WebUSB Gaze Driver</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 2rem; background: #111; color: #eee; }
+    button { padding: 12px 20px; font-size: 16px; cursor: pointer; margin-right: 10px; }
+    #gaze-cursor {
+      position: fixed; width: 24px; height: 24px; border-radius: 50%;
+      background: rgba(0, 180, 255, 0.4); border: 2px solid #00b4ff;
+      pointer-events: none; transform: translate(-50%, -50%); display: none;
+    }
+  </style>
+</head>
+<body>
+  <h1>The Eye Tribe — Browser WebUSB Driver</h1>
+  <button id="btn-connect">1. Turn On IR LEDs (WebUSB)</button>
+  <button id="btn-start">2. Start Gaze Tracking</button>
+  <p id="status">Status: Waiting for device...</p>
+  <div id="gaze-cursor"></div>
 
-  const tracker = new EyeTribeTracker();
-  const controller = createGazeInteractionController(tracker);
+  <script type="module">
+    import { EyeTribeWeb } from "./eyetribe-web.js";
 
-  document.getElementById('wake-btn').addEventListener('click', async () => {
-    await tracker.wakeUpHardware();
-    await tracker.start(document.getElementById('preview-video'));
-    controller.start((done) => runNinePointCalibration(tracker, done));
-  });
-</script>
+    const cursor = document.getElementById("gaze-cursor");
+    const status = document.getElementById("status");
+    let clicked = false;
+
+    const tracker = new EyeTribeWeb({
+      onGaze: ({ x, y, fixation, duration_ms }) => {
+        cursor.style.display = "block";
+        cursor.style.left = `${x}px`;
+        cursor.style.top = `${y}px`;
+        status.textContent = `X: ${x} | Y: ${y} | Fixation: ${fixation} (${duration_ms}ms)`;
+
+        if (fixation && duration_ms > 800 && !clicked) {
+          cursor.style.background = "rgba(255, 80, 0, 0.7)";
+          document.elementFromPoint(x, y)?.click();
+          clicked = true;
+        } else if (!fixation) {
+          cursor.style.background = "rgba(0, 180, 255, 0.4)";
+          clicked = false;
+        }
+      }
+    });
+
+    document.getElementById("btn-connect").onclick = async () => {
+      await tracker.connectHardware();
+      status.textContent = "IR LEDs Active! Now click Start Gaze Tracking.";
+    };
+
+    document.getElementById("btn-start").onclick = () => tracker.start();
+  </script>
+</body>
+</html>
